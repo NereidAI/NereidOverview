@@ -524,6 +524,17 @@ def link_pod(name, replicaset, template, migration_exit=0):
     return pod
 
 
+def with_controller_hash(template, hash_value):
+    # The Deployment controller stamps pod-template-hash into the ReplicaSet's
+    # pod template labels. The Deployment's own template never carries it, so
+    # a raw template equality check must treat this label as controller-owned.
+    labeled = copy.deepcopy(template)
+    labeled.setdefault("metadata", {}).setdefault("labels", {})[
+        "pod-template-hash"
+    ] = hash_value
+    return labeled
+
+
 def link_workloads():
     current_has_migration = os.environ.get("FAKE_LINK_OLD_SUCCESS_CURRENT_WITHOUT_MIGRATION") != "yes"
     init_containers = [{
@@ -547,7 +558,7 @@ def link_workloads():
                 "controller": True,
             }],
         },
-        "spec": {"template": copy.deepcopy(current_template)},
+        "spec": {"template": with_controller_hash(current_template, "5bc7fbf6cd")},
     }
     replicasets = [current_rs]
     current_exit = 0 if os.environ.get("FAKE_LINK_MIGRATION_COMPLETE", "yes") == "yes" else 1
@@ -576,7 +587,7 @@ def link_workloads():
                     "controller": True,
                 }],
             },
-            "spec": {"template": old_template},
+            "spec": {"template": with_controller_hash(old_template, "7d9f64bb8f")},
         }
         replicasets.append(old_rs)
         pods.append(link_pod("nereidlink-old-pod", old_rs, old_template, 1 if old_failed else 0))

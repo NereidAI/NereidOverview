@@ -965,6 +965,23 @@ class QuickInstallFakeEndToEndTest(unittest.TestCase):
         log = (self.deployment / "deploy-logs" / "quick-install" / "link.log").read_text()
         self.assertIn("current Link Deployment", log)
 
+    def test_link_storage_accepts_controller_injected_pod_template_hash(self):
+        # A real Deployment controller stamps pod-template-hash into the
+        # ReplicaSet's pod template labels while the Deployment's own template
+        # never carries it. The storage check must treat this single
+        # controller-owned label as bookkeeping rather than template drift,
+        # which the fake host now models for every Link ReplicaSet.
+        self.write_config(NF_LIVE_ACCEPTANCE_CONFIRMED="yes")
+
+        self.run_installer()
+
+        self.assertEqual(self.current_state(), "link=complete")
+        self.assertTrue(self.marker("link").exists())
+        log = (self.deployment / "deploy-logs" / "quick-install" / "link.log").read_text()
+        self.assertNotIn(
+            "no ReplicaSet matches the current Link Deployment template", log
+        )
+
     def test_missing_pre_runtime_secret_stops_before_forge_helm(self):
         self.write_config(NF_LIVE_ACCEPTANCE_CONFIRMED="yes")
 

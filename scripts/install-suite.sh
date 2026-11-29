@@ -1551,6 +1551,7 @@ verify_link_storage() (
     kubectl -n nereidlink get replicasets -o json > "$replicasets"
     kubectl -n nereidlink get pods -o json > "$pods"
     python3 - "$deployment" "$replicasets" "$pods" <<'PY'
+import copy
 import json
 import sys
 
@@ -1595,11 +1596,32 @@ def revision(replicaset):
         raise SystemExit("a Link ReplicaSet has no valid Deployment revision") from None
 
 
+def without_controller_hash(pod_template):
+    # The Deployment controller stamps pod-template-hash into the ReplicaSet's
+    # pod template labels. It is absent from the Deployment's own template and
+    # records controller bookkeeping rather than chart content drift, so the
+    # strict template comparison ignores exactly this one label. A template
+    # whose only label was that hash must normalize all the way back to the
+    # label-less Deployment shape, rather than retaining empty containers.
+    normalized = copy.deepcopy(pod_template)
+    metadata = normalized.get("metadata")
+    if isinstance(metadata, dict):
+        labels = metadata.get("labels")
+        if isinstance(labels, dict):
+            labels.pop("pod-template-hash", None)
+            if not labels:
+                metadata.pop("labels")
+        if not metadata:
+            normalized.pop("metadata")
+    return normalized
+
+
 matching = [
     replicaset
     for replicaset in replicasets
     if owns_deployment(replicaset)
-    and replicaset.get("spec", {}).get("template") == template
+    and without_controller_hash(replicaset.get("spec", {}).get("template"))
+    == without_controller_hash(template)
 ]
 if not matching:
     raise SystemExit("no ReplicaSet matches the current Link Deployment template")

@@ -1391,9 +1391,12 @@ the Link data PVC and back it up under the site's encryption policy so the CA
 and issued credentials survive restarts.
 
 The migration init container must complete in the non-terminating Pods owned by
-the ReplicaSet that matches the current `nereidlink` Deployment template. An old
-ReplicaSet's success or failure is not current-revision evidence. The application
-must create the `nereidlink` bucket through Forge SeaweedFS. Check logs and
+the ReplicaSet that matches the current `nereidlink` Deployment template. The
+comparison is strict except for the controller-owned `pod-template-hash` label,
+which the Deployment controller injects into ReplicaSet templates only and
+which is therefore not chart-content drift. An old ReplicaSet's success or
+failure is not current-revision evidence. The application must create the
+`nereidlink` bucket through Forge SeaweedFS. Check logs and
 storage before accepting the rollout. The one-time administrator bootstrap must
 also be complete: the quick installer performs it through the loopback
 bootstrap API and retains the generated password in
