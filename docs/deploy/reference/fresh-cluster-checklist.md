@@ -174,6 +174,11 @@ the exact first-installation endpoint and credentials are not recorded.
       `seaweedfs-s3.nereidforge.svc.cluster.local:8333`, `blob.bucket` to
       `nereidlink`, `blob.secure=false`, and `blob.accessKey` / `blob.secretKey`
       to the exact first-installation Forge credentials.
+- [ ] Ensure the `blob.publicEndpoint` host has a working HTTPS route. With no
+      infra-owned route, set `blob.publicIngress.enabled=true`
+      (`clusterIssuer=internal-ca`, `tls=true`) so the chart publishes the
+      cross-namespace Traefik IngressRoute and certificate; otherwise link
+      verification fails on Traefik's default certificate (SSLError).
 - [ ] Supply strong PostgreSQL and JWT secrets. For Sphere ticket authentication,
       set `sso.nsBaseURL=https://nereidsphere.example.org`, `sso.clientID=link`, the
       matching Sphere `link` secret, callback `/auth/ns-callback`, and the

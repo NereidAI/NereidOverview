@@ -242,8 +242,35 @@ class RenderSuiteSiteValuesTest(unittest.TestCase):
                 "bucket": "nereidlink",
                 "secure": False,
                 "publicSecure": True,
+                "publicIngress": {
+                    "enabled": True,
+                    "tls": True,
+                    "clusterIssuer": "internal-ca",
+                    "corsOrigin": "https://nereidlink.example.org",
+                },
             },
         )
+
+    def test_link_blob_public_ingress_matches_the_required_https_endpoint(self):
+        environment = self.environment | {"LINK_MQTTS_HOST": "mqtt.example.org"}
+        _, values = self.render("nereidlink", environment)
+        blob = values["blob"]
+        route = blob["publicIngress"]
+        self.assertTrue(route["enabled"])
+        self.assertTrue(route["tls"])
+        # The chart template defaults the route host to publicEndpoint's host
+        # and derives service/namespace/port from the in-cluster endpoint; the
+        # rendered values must keep those two contracts aligned or link
+        # verification hits Traefik's default certificate (SSLError).
+        public_host = blob["publicEndpoint"].split(":", 1)[0]
+        self.assertEqual(public_host, "seaweedfs-s3.nereidforge.example.org")
+        self.assertTrue(blob["publicSecure"])
+        self.assertEqual(
+            blob["endpoint"].split(":", 1)[0].split(".")[:2],
+            ["seaweedfs-s3", "nereidforge"],
+        )
+        self.assertEqual(route["clusterIssuer"], "internal-ca")
+        self.assertEqual(route["corsOrigin"], "https://nereidlink.example.org")
         self.assertEqual(values["sso"]["nsBaseURL"], "https://nereidsphere.example.org")
         self.assertEqual(values["sso"]["clientID"], "link")
         self.assertEqual(values["sso"]["caBundleSecret"], "nereid-internal-ca-tls")

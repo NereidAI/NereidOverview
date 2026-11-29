@@ -1265,6 +1265,16 @@ blob:
   secretKey: "<Forge SEAWEEDFS_S3_SECRET_KEY>"
   secure: false
   publicSecure: true
+  # No other suite component publishes the public S3 route: let the Link
+  # chart create the cross-namespace Traefik IngressRoute and the
+  # internal-CA certificate for the publicEndpoint host. Without it TLS
+  # terminates on Traefik's default certificate and link verification fails
+  # with an SSLError. Disable only when site infra owns the route.
+  publicIngress:
+    enabled: true
+    tls: true
+    clusterIssuer: internal-ca
+    corsOrigin: https://nereidlink.example.org
 sso:
   enabled: true
   nsBaseURL: https://nereidsphere.example.org
