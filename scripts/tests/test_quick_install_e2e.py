@@ -62,12 +62,34 @@ class QuickInstallFakeEndToEndTest(unittest.TestCase):
                     if not kwargs["verify"] or not kwargs["endpoint_url"].startswith("https://"):
                         raise ValueError("fake S3 client requires the retained CA and HTTPS")
 
+                    transient_failures = int(
+                        os.environ.get("FAKE_LINK_S3_TRANSIENT_FAILURES", "0")
+                    )
+
                     class FakeS3:
+                        def __init__(self):
+                            self.transient_remaining = transient_failures
+
+                        def _raise_if_transient(self):
+                            # Simulate cert-manager still issuing the route
+                            # certificate: Traefik answers with its default
+                            # certificate, exactly the real cold-start SSLError.
+                            if self.transient_remaining > 0:
+                                self.transient_remaining -= 1
+                                from botocore.exceptions import SSLError
+
+                                raise SSLError(
+                                    endpoint_url=kwargs["endpoint_url"],
+                                    error={"message": "fake route certificate not ready"},
+                                )
+
                         def head_bucket(self, *, Bucket):
+                            self._raise_if_transient()
                             if Bucket != "nereidlink" or not state.get("link_bucket"):
                                 raise FileNotFoundError("fake Link bucket is absent")
 
                         def list_objects_v2(self, *, Bucket, MaxKeys):
+                            self._raise_if_transient()
                             if Bucket != "nereidlink" or MaxKeys != 1 or not state.get("link_bucket"):
                                 raise FileNotFoundError("fake Link bucket is not listable")
                             return {"KeyCount": 0}
@@ -354,10 +376,53 @@ class QuickInstallFakeEndToEndTest(unittest.TestCase):
         self.assertFalse(self.marker("link").exists())
         log = (self.deployment / "deploy-logs" / "quick-install" / "link.log").read_text()
         self.assertIn("authenticated Link SeaweedFS bucket verification failed", log)
+        # A missing bucket is an HTTP-level answer, not a transport fault:
+        # it must fail on the first attempt without consuming the retry budget.
+        self.assertNotIn("Link S3 public route not ready", log)
 
         self.run_installer()
         self.assertEqual(self.current_state(), "link=complete")
         self.assertTrue(self.marker("link").exists())
+
+    def test_link_bucket_check_retries_transient_tls_failures_then_passes(self):
+        self.write_config(NF_LIVE_ACCEPTANCE_CONFIRMED="yes")
+        # Two transport-level failures (cert-manager still issuing the route
+        # certificate) followed by success; zero delay keeps the e2e fast.
+        self.run_installer(environment={
+            "FAKE_LINK_S3_TRANSIENT_FAILURES": "2",
+            "LINK_S3_VERIFY_BASE_DELAY": "0",
+        })
+        self.assertEqual(self.current_state(), "link=complete")
+        self.assertTrue(self.marker("link").exists())
+        log = (self.deployment / "deploy-logs" / "quick-install" / "link.log").read_text()
+        self.assertIn("Link S3 public route not ready (SSLError)", log)
+        self.assertIn(
+            "Link migration and authenticated SeaweedFS bucket checks passed",
+            log,
+        )
+        # The retry line carries the exception type only, never the endpoint.
+        self.assertNotIn("endpoint_url", log)
+        self.assertNotIn("seaweedfs-s3.nereidforge", log)
+
+    def test_link_bucket_check_fails_closed_after_the_retry_budget(self):
+        self.write_config(NF_LIVE_ACCEPTANCE_CONFIRMED="yes")
+        self.run_installer(
+            expected=1,
+            environment={
+                "FAKE_LINK_S3_TRANSIENT_FAILURES": "99",
+                "LINK_S3_VERIFY_ATTEMPTS": "3",
+                "LINK_S3_VERIFY_BASE_DELAY": "0",
+            },
+        )
+        self.assertEqual(self.current_state(), "link=failed")
+        self.assertFalse(self.marker("link").exists())
+        log = (self.deployment / "deploy-logs" / "quick-install" / "link.log").read_text()
+        self.assertIn(
+            "authenticated Link SeaweedFS bucket verification failed (SSLError)",
+            log,
+        )
+        # Three attempts mean two "retry" announcements, never a fourth call.
+        self.assertEqual(log.count("Link S3 public route not ready (SSLError)"), 2)
 
     def link_admin_credentials(self):
         return self.deployment / "deploy-values" / "nereidlink" / "admin-credentials.env"

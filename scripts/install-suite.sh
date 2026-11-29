@@ -145,6 +145,16 @@ LINK_API_RETRY_DELAY="${LINK_API_RETRY_DELAY:-2}"
 INGRESS_VERIFY_ATTEMPTS="${INGRESS_VERIFY_ATTEMPTS:-30}"
 INGRESS_VERIFY_RETRY_DELAY="${INGRESS_VERIFY_RETRY_DELAY:-5}"
 
+# The Link chart publishes the public S3 route's Certificate in the same
+# release, but cert-manager issuance is asynchronous and helm --wait does not
+# track that cross-namespace Certificate. The authenticated bucket check can
+# therefore arrive while Traefik still serves its default certificate
+# (SSLError). Retry transport/TLS answers only, with the same bounded
+# exponential backoff as the pre-infra S3 provisioner; HTTP responses
+# (403/404/5xx via ClientError) and auth failures still fail immediately.
+LINK_S3_VERIFY_ATTEMPTS="${LINK_S3_VERIFY_ATTEMPTS:-6}"
+LINK_S3_VERIFY_BASE_DELAY="${LINK_S3_VERIFY_BASE_DELAY:-1}"
+
 export DEPLOYMENT_ROOT DEPLOY_VALUES_ROOT DEPLOY_LOG_ROOT DEPLOYMENT_ENV_FILE
 export KUBECONTEXT BASE_DOMAIN NFS_SERVER NFS_EXPORT LINK_MQTTS_HOST
 if [[ -n "${KUBECONFIG-}" ]]; then
@@ -1669,11 +1679,19 @@ PY
     LINK_CREDENTIALS_FILE="$PRE_HANDOFF_DIR/seaweedfs-credentials.yaml" \
     LINK_BUCKET_ENDPOINT="https://seaweedfs-s3.nereidforge.$BASE_DOMAIN" \
     LINK_VERIFY_CA="$DEPLOYMENT_ROOT/nereid-internal-ca.crt" \
+    LINK_S3_VERIFY_ATTEMPTS="$LINK_S3_VERIFY_ATTEMPTS" \
+    LINK_S3_VERIFY_BASE_DELAY="$LINK_S3_VERIFY_BASE_DELAY" \
     python3 - <<'PY'
 import os
+import time
 from pathlib import Path
 import boto3
 import yaml
+
+try:
+    from botocore import exceptions as botocore_exceptions
+except ImportError:  # pragma: no cover - boto3 always bundles botocore
+    botocore_exceptions = None
 
 path = Path(os.environ["LINK_CREDENTIALS_FILE"])
 try:
@@ -1684,6 +1702,39 @@ except (UnicodeError, yaml.YAMLError) as error:
     raise SystemExit(f"invalid Link credential YAML{location}; source content suppressed") from None
 if not isinstance(credentials, dict) or set(credentials) != {"accessKey", "secretKey"}:
     raise SystemExit("Link credential handoff must contain exactly accessKey and secretKey")
+
+# Transport/TLS level only. botocore's SSLError subclasses ConnectionError, so
+# a not-yet-issued route certificate is retried; ClientError (every HTTP
+# response, including 403/404/5xx) is outside the tuple and surfaces at once,
+# so an authentication or bucket defect can never be masked by backoff.
+if botocore_exceptions is not None:
+    retryable_s3_errors = (
+        botocore_exceptions.EndpointConnectionError,
+        botocore_exceptions.ConnectTimeoutError,
+        botocore_exceptions.ConnectionError,
+    )
+else:  # pragma: no cover - defensive: degrade to a single attempt
+    retryable_s3_errors = ()
+attempts = max(1, int(os.environ.get("LINK_S3_VERIFY_ATTEMPTS", "6")))
+base_delay = max(0.0, float(os.environ.get("LINK_S3_VERIFY_BASE_DELAY", "1")))
+max_delay = 16.0
+
+
+def verify_with_retry(operation):
+    for attempt in range(1, attempts + 1):
+        try:
+            return operation()
+        except retryable_s3_errors as error:
+            if attempt == attempts:
+                raise
+            delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+            print(
+                f"Link S3 public route not ready ({type(error).__name__}); "
+                f"retry {attempt}/{attempts - 1} in {delay:.0f}s"
+            )
+            time.sleep(delay)
+
+
 try:
     client = boto3.client(
         "s3",
@@ -1692,8 +1743,8 @@ try:
         aws_secret_access_key=credentials["secretKey"],
         verify=os.environ["LINK_VERIFY_CA"],
     )
-    client.head_bucket(Bucket="nereidlink")
-    client.list_objects_v2(Bucket="nereidlink", MaxKeys=1)
+    verify_with_retry(lambda: client.head_bucket(Bucket="nereidlink"))
+    verify_with_retry(lambda: client.list_objects_v2(Bucket="nereidlink", MaxKeys=1))
 except Exception as error:
     raise SystemExit(
         f"authenticated Link SeaweedFS bucket verification failed ({type(error).__name__})"

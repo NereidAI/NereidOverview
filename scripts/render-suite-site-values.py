@@ -244,6 +244,19 @@ def link_values(environment: dict[str, Any]) -> dict[str, Any]:
             "bucket": "nereidlink",
             "secure": False,
             "publicSecure": True,
+            # The chart ships this route disabled for sites whose infra owns
+            # the public object-store route. The suite has no other owner for
+            # it: link verification and presigned downloads require the HTTPS
+            # host in publicEndpoint, so the chart must publish the
+            # cross-namespace Traefik IngressRoute plus an internal-CA
+            # certificate here. Without it TLS terminates on Traefik's default
+            # certificate and the link stage fails with an SSLError.
+            "publicIngress": {
+                "enabled": True,
+                "tls": True,
+                "clusterIssuer": "internal-ca",
+                "corsOrigin": f"https://nereidlink.{domain}",
+            },
         },
         "sso": {
             "enabled": True,

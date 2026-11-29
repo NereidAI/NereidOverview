@@ -1265,6 +1265,16 @@ blob:
   secretKey: "<Forge SEAWEEDFS_S3_SECRET_KEY>"
   secure: false
   publicSecure: true
+  # No other suite component publishes the public S3 route: let the Link
+  # chart create the cross-namespace Traefik IngressRoute and the
+  # internal-CA certificate for the publicEndpoint host. Without it TLS
+  # terminates on Traefik's default certificate and link verification fails
+  # with an SSLError. Disable only when site infra owns the route.
+  publicIngress:
+    enabled: true
+    tls: true
+    clusterIssuer: internal-ca
+    corsOrigin: https://nereidlink.example.org
 sso:
   enabled: true
   nsBaseURL: https://nereidsphere.example.org
@@ -1281,6 +1291,15 @@ pki:
     - nereidlink.example.org
     - "<edge-facing-node-dns-name>"
 ```
+
+The `nereidlink-blob` Certificate is issued asynchronously after the release,
+so the public route may still present Traefik's default certificate for the
+first few seconds. The quick installer's authenticated bucket check retries
+transport/TLS errors only (`SSLError`, connection refused/timeout) with a
+bounded exponential backoff — six attempts by default, tunable via
+`LINK_S3_VERIFY_ATTEMPTS` and `LINK_S3_VERIFY_BASE_DELAY` — while any HTTP
+answer such as 403 or 404 fails the stage immediately rather than masking a
+real credential or bucket defect.
 
 Create the Link namespace and copy only the CA public certificate into it:
 
@@ -1457,6 +1476,7 @@ and archive non-secret evidence under `$DEPLOY_LOG_ROOT`. Minimum product gates:
 | Chart rendering names a missing required value | Complete the named field in the site's values file; do not substitute a shared placeholder. |
 | `ImagePullBackOff` | Compare the Pod's image/tag with the selected chart `appVersion` and verify public registry/DNS access from that node. |
 | TLS verification fails | Confirm the Ingress host/SAN and copy the current CA public certificate into the consumer namespace. |
+| Link bucket verification fails with `SSLError` | The public S3 route's Certificate is still issuing asynchronously, or `blob.publicIngress.enabled` was left false without an infra-owned route. Confirm the `nereidlink-blob` Certificate is Ready in the Forge namespace; the quick installer retries transport/TLS errors with a bounded backoff (`LINK_S3_VERIFY_ATTEMPTS=6`, `LINK_S3_VERIFY_BASE_DELAY=1`), while 403/404/5xx answers fail immediately. |
 | PVC remains pending | Check the selected StorageClass, NFS export, node NFS client, and whether the workload requires node-local block storage. |
 | Link cannot create its bucket | Stop and verify Forge SeaweedFS health, endpoint, exact credentials, bucket policy, and TLS mode. |
 | Edge agreement exists but no telemetry | Check NereidEdge-to-Link credentials, edge ID, device map, MQTT reachability, and service logs. |
