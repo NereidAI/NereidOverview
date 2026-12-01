@@ -112,6 +112,7 @@ the exact Forge credential hand-off for Link.
 
 | Path | Contents |
 |---|---|
+| [`ROADMAP.md`](ROADMAP.md) | Public product roadmap, release calendar and train exit gates |
 | [`docs/deploy/`](docs/deploy/) | Public cluster and suite installation runbooks |
 | [`docs/deploy-standards.md`](docs/deploy-standards.md) | Public artifact, publication, installation, and acceptance contracts |
 | [`deploy/prereqs/`](deploy/prereqs/) | cert-manager CA resources, NFS CSI, and GPU/NPU device plugins |
